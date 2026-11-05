@@ -1,0 +1,6 @@
+print('OKEY_FULL_START')
+print(op('/project1/zz_okey_exec').text)
+print('OKEY_FULL_END')
+print('GE_FULL_START')
+print(op('/project1/zz_gesture_exec').text)
+print('GE_FULL_END')

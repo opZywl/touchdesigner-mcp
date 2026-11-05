@@ -1,0 +1,1 @@
+{"script": "vs=op('/project1/zz_vs'); a=vs.numpyArray(); print('VSCH%d_%d'%(vs.numChans, vs.numSamples)); import json as j; print('RMS'+j.dumps([round(float((a[i]**2).mean()**0.5),5) for i in range(a.shape[0])]) if a is not None else 'RMSnone')"}

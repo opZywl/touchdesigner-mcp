@@ -1,0 +1,1 @@
+{"script": "print('OKEY_FULL_START')\nprint(op('/project1/zz_okey_exec').text)\nprint('OKEY_FULL_END')\nprint('GE_FULL_START')\nprint(op('/project1/zz_gesture_exec').text)\nprint('GE_FULL_END')\n"}

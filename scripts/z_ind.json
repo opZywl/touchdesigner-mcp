@@ -1,0 +1,1 @@
+{"script": "t=op('/project1/zz_modetext').par.text.eval()\nprint('IND'+repr(t))\n"}

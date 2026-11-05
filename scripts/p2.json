@@ -1,0 +1,1 @@
+{"script": "print('WARN:'+op('/project1/zz_spotify_in').warnings()[:100])"}

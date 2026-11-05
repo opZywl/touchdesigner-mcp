@@ -1,0 +1,1 @@
+{"success": true, "data": {"result": null, "stdout": "IND'  SPOTIFY   |   NORMAL\\n  speed 1.0x    freq 2540Hz    vol 0.9'\nIND'  SPOTIFY   |   NORMAL\\n  speed 1.0x    freq 2540Hz    vol 0.9'\n20260531_14:28:10.254 [DEBUG]\tExtracted result from last line: print('IND'+repr(t))\n", "stderr": ""}, "error": null}
