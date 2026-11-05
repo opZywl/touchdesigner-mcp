@@ -5,6 +5,324 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.2.0] - 2026-10-30
+
+### Upgrade Notes
+
+**Re-import the TouchDesigner component to get the `execute_python_script` freeze fix.** The MCP API version moves to `1.6.1` because the fix lives in `td/modules/mcp/`, which is baked into `td/mcp_webserver_base.tox`. The Node server self-updates — the documented config is `npx -y touchdesigner-mcp-server@latest`, so it is picked up on the next MCP client restart.
+
+- **Without re-importing**, nothing breaks. A `1.6.0` component is above `minApiVersion` (`1.3.0`), so the connection is accepted, every tool keeps working, and each response carries an "Update Recommended" notice. Scripts whose `result` holds nested dicts or lists can still freeze TouchDesigner until the component is replaced; returning `json.dumps(...)` remains the workaround.
+- **Works without re-importing**: the published OpenAPI schema's nullability fix, the Claude Code and Codex plugins, and the dependency updates are all Node-side or packaging changes.
+- Components older than `1.3.0` are still refused at connection time.
+
+### Added
+
+- **A Claude Code plugin, `touchdesigner`**, shipped from this repository as a plugin marketplace. `claude plugin marketplace add 8beeeaaat/touchdesigner-mcp` then `claude plugin install touchdesigner@touchdesigner-mcp` installs this MCP server preconfigured — host and port become plugin options rather than hand-written JSON. It adds `/touchdesigner:` commands for `launch`, `setup`, `debug`, `snapshot`, `overview` and `perf`; two auto-loaded skills carrying the conventions the tools expect (operator families, node paths and `nodeType` naming, and resolving TouchDesigner Python APIs through `get_td_classes` / `get_td_class_details` / `get_td_module_help` instead of guessing); and a hook that reminds the agent to verify a network mutation instead of assuming it worked. It deliberately ships no TouchDesigner craft knowledge — shader dialects, effect recipes, optimization theory — because that rots against each TouchDesigner release and nothing here can test it ([#211](https://github.com/8beeeaaat/touchdesigner-mcp/pull/211)).
+- **A Codex marketplace package**, reusing the Claude plugin's eight skills and bundled references/scripts. `codex plugin marketplace add 8beeeaaat/touchdesigner-mcp` then `codex plugin add touchdesigner@touchdesigner-openai` installs it; Node.js is still required, and the client starts the bundled server automatically. The ready-to-install package is committed under `plugins/touchdesigner/` and registered by `.agents/plugins/marketplace.json`. Its skills discover the client's tool namespace instead of assuming Claude's and verify every mutation explicitly, and setup/launch handle clients without local shell access. ChatGPT on the web is not a third target: it reaches the local server only through a separately configured connection (Secure MCP Tunnel or a registered app), which the [OpenAI plugin guide](docs/openai-plugin.md) covers. The installation guides (English and Japanese) gain Claude Code and Codex plugin sections, and the READMEs now point at them. Custom builds (`npm run plugin:openai`) normalize a trailing slash in `--host` and reject embedded ports, paths, queries, and fragments before writing output; supply the port separately with `--port`. None of this changes the MCP API ([#234](https://github.com/8beeeaaat/touchdesigner-mcp/pull/234)).
+- The plugin's `touchdesigner_host` option now says what shape it takes — scheme and hostname only — and the SessionStart hook warns when the stored value carries a port, path, or trailing slash, or has been cleared to an empty string, instead of announcing it as the working endpoint. The bundled server builds its base URL as `host:port`, so such a value fails only on the first tool call, with a bare `Invalid URL` ([#235](https://github.com/8beeeaaat/touchdesigner-mcp/pull/235)).
+
+### Changed
+
+- Released version `2.2.0` across package metadata (`package.json`), MCP bundle manifest (`mcpb/manifest.json`), and server registry metadata (`server.json`), including the updated MCPB download URL and checksum so npm and MCPB installations resolve the same release. **The MCP API version moves to `1.6.1`** (`src/api/index.yml`, `td/modules/utils/version.py`, `pyproject.toml`, and `mcpCompatibility.expectedApiVersion` in `package.json`) because the TouchDesigner-side behaviour of `execute_python_script` changed, so users must re-import the `.tox` to pick it up.
+
+### Fixed
+
+- `execute_python_script` froze TouchDesigner when a script's `result` contained a nested dict or list. Every non-primitive value was handed to `td.op()` as though it were an operator path; `op(<dict>)` hangs TouchDesigner outright, and where it did return, an unrelated operator could be serialized in place of the data. Nested containers are now processed recursively and only strings reach operator lookup, so `result = {"a": {"component": "/project1/x"}}` round-trips unchanged ([#244](https://github.com/8beeeaaat/touchdesigner-mcp/issues/244), [#245](https://github.com/8beeeaaat/touchdesigner-mcp/pull/245)).
+- The Claude Code plugin's bundled server failed to start with `CONNECTION_CLOSED` whenever Claude Code ran inside this repository's checkout. Claude Code spawns stdio servers in the working directory, and npx resolves `--package=touchdesigner-mcp-server@^2` against that directory's project tree before installing — this repository's own `package.json` satisfies the range, so npx skipped the install and then could not find the bin (`sh: touchdesigner-mcp-server: command not found`). The plugin now passes `--prefix=${CLAUDE_PLUGIN_ROOT}` so npx resolves the package from the plugin root, which has no `package.json`, wherever the session started. Sessions started in a project that merely depends on a 2.x release did not fail, but silently ran that project's copy instead of the latest 2.x; they now get the latest 2.x too. Any other directory was unaffected. The Codex package uses plugin-relative `cwd: "."` and `--prefix=.` to provide the same isolation, including when the plugin itself is nested inside a checkout. The plugin version moves to `0.1.1` so installations made from `0.1.0` receive the fix ([#238](https://github.com/8beeeaaat/touchdesigner-mcp/pull/238)).
+- The published OpenAPI schema now actually lets the response `data` and `error` fields be `null`, as they are when a request fails. Under 3.0, `nullable` applies only to a `type` declared beside it, so the `allOf`-wrapped references from [#228](https://github.com/8beeeaaat/touchdesigner-mcp/issues/228) still rejected `data: null` in a spec-strict validator, and 3.0 has no spelling that fixes it. The schema moves to `openapi: 3.1.0`: references become `anyOf: [$ref, { type: "null" }]` and every `nullable: true` becomes `type: [X, "null"]`. The generated client and Zod schemas are byte-identical, orval's "Invalid nullable reference" warning is gone, and the MCP API version does not move for this change ([#233](https://github.com/8beeeaaat/touchdesigner-mcp/issues/233), [#240](https://github.com/8beeeaaat/touchdesigner-mcp/pull/240)).
+
+### Security
+
+- `proxy-addr` 2.0.8 resolves GHSA-jqcg-44mw-7w3h (runtime, reached through `express`), and `shell-quote` 1.11.0 resolves GHSA-pqg4-j6r4-53mv (development-only, through `npm-run-all`) ([#243](https://github.com/8beeeaaat/touchdesigner-mcp/pull/243)).
+
+### Technical
+
+- **Dependency Updates**: lockfile-only, for the advisories above ([#243](https://github.com/8beeeaaat/touchdesigner-mcp/pull/243)).
+  - `proxy-addr` 2.0.7 → 2.0.8
+  - `shell-quote` 1.10.0 → 1.11.0
+- The nested-result fix is pinned on both sides of the bridge: a Python test against the stubbed `td` module fails without the fix, and the live TouchDesigner suite round-trips a nested `result` carrying a real operator path. The Python stub gained the `td.ops` binding that `exec_python_script` reads, without which the new Python test could not run at all ([#245](https://github.com/8beeeaaat/touchdesigner-mcp/pull/245)).
+- CI workflows move to `actions/checkout@v7`, `actions/setup-python@v7`, and `actions/setup-node@v7` ([#237](https://github.com/8beeeaaat/touchdesigner-mcp/pull/237)).
+- The plugin's wiring is pinned by tests rather than by review. `tests/unit/pluginManifestSync.test.ts` checks that every `${user_config.*}` the bundled server interpolates is declared, that the marketplace entry agrees with the manifest it points at, and that the mutation hook matches the same tool namespace the skills name in `allowed-tools` — a wrong namespace there would leave the hook silently never firing. `tests/unit/toolListingsSync.test.ts` catches a tool renamed out from under the plugin's documentation ([#211](https://github.com/8beeeaaat/touchdesigner-mcp/pull/211)).
+- Maintainers refresh the committed OpenAI package with `npm run plugin:sync`; CI runs `npm run plugin:check` — on development pushes and before the npm publish — to reject stale, missing, or extra distribution files. Packaging tests cover host validation, shared resources, and switching between local MCP and registered ChatGPT connections without leaving stale configuration; both plugin hook scripts are executed under a matrix of option values. A `.gitattributes` pins line endings to LF so the byte-exact check behaves the same on every platform ([#234](https://github.com/8beeeaaat/touchdesigner-mcp/pull/234)).
+
+### Contributors
+
+- [@8beeeaaat](https://github.com/8beeeaaat) — added the Claude Code plugin marketplace, the Codex marketplace distribution, and ChatGPT connection packaging, and fixed plugin startup inside project checkouts ([#211](https://github.com/8beeeaaat/touchdesigner-mcp/pull/211), [#234](https://github.com/8beeeaaat/touchdesigner-mcp/pull/234), [#235](https://github.com/8beeeaaat/touchdesigner-mcp/pull/235), [#238](https://github.com/8beeeaaat/touchdesigner-mcp/pull/238)).
+- [@theKingSTL](https://github.com/theKingSTL) — migrated the OpenAPI schema to 3.1 so nullable fields validate ([#240](https://github.com/8beeeaaat/touchdesigner-mcp/pull/240)).
+- [@dajiaohuang](https://github.com/dajiaohuang) — fixed the `execute_python_script` freeze on nested results ([#245](https://github.com/8beeeaaat/touchdesigner-mcp/pull/245)).
+- [@katsugtgz](https://github.com/katsugtgz) — resolved the `proxy-addr` / `shell-quote` advisories and updated the CI actions ([#237](https://github.com/8beeeaaat/touchdesigner-mcp/pull/237), [#243](https://github.com/8beeeaaat/touchdesigner-mcp/pull/243)).
+
+## [2.1.0] - 2026-09-19
+
+### Upgrade Notes
+
+**Re-import the TouchDesigner component.** The MCP API version moves to `1.6.0`, so `td/mcp_webserver_base.tox` must be re-imported to get the new behaviour. The Node server self-updates — the documented config is `npx -y touchdesigner-mcp-server@latest`, so it is picked up on the next MCP client restart.
+
+- **Without re-importing**, nothing breaks. A `1.5.0` component is above `minApiVersion` (`1.3.0`), so the connection is accepted, every tool keeps working, and each response carries an "Update Recommended" notice. Verified live against this release: the full TouchDesigner suite passes 25/25 with a `1.5.0` component connected.
+- **What re-importing gets you**: warning collection, multi-line message grouping, correct attribution, and the fields that say what the report could not see. An older component sends none of them, and `get_td_node_errors` now states that explicitly instead of rendering the absence as zero.
+- Components older than `1.3.0` are still refused at connection time.
+
+**`TdNodeError.message` no longer repeats the owning operator path.** The `<path>: ` prefix and the trailing `(<path>)` TouchDesigner appends are both gone, because both duplicate the `nodePath` field. Anything matching on the old string form needs the field instead.
+
+**`get_td_classes` now honours its default cap of 50.** The cap was always declared, but `limit` was silently dropped for `responseFormat: "json"` and `"yaml"` — a TouchDesigner with 812 classes returned all 812. It now returns 50 and says how many it left out. Pass an explicit `limit` for more.
+
+**A malformed `--port` now stops the server instead of being ignored.** `--port` and `--mcp-http-port` accepted anything `Number.parseInt` could make a number of, so `--port=abc` silently connected to the default 9981 and `--port=9981junk` to 9981 as though it had been asked for. Both now print what was wrong and exit 1. If a config file carries a malformed port, the server will fail to start on this release rather than quietly using another one — which is the point, but it is a visible change. Unrecognized `--flags` are no longer discarded in silence either; they warn on stderr and are still ignored ([#211](https://github.com/8beeeaaat/touchdesigner-mcp/pull/211)).
+
+**Supported Node.js narrows to `^22.18.0 || ^24.0.0 || >=26.0.0`.** This is a development-toolchain requirement — vitest 5 and orval 8.34 — not a runtime one: the server itself still runs on Node 20. It is declared in `engines` and the MCPB manifest, so an npm install on an unsupported version warns. Odd-numbered releases (23.x, 25.x) are not supported.
+
+### Added
+
+- `get_td_node_errors` now collects **warnings** as well as errors, as a separate `warnings` collection with its own `warningCount`/`hasWarnings`. TouchDesigner reports missing files, dangling operator references and shader compile failures as warnings, so a node with six of them used to come back completely clean ([#216](https://github.com/8beeeaaat/touchdesigner-mcp/pull/216)).
+- The report now says **what it could not see**, rather than letting absence read as health: `incomplete`/`skippedStreams` when a message stream could not be read, and `unresolvedAnchors`/`fallbackAttributions`/`lookupFailures` when an attribution is uncertain. The all-clear is withheld unless every one of them is ruled out ([#216](https://github.com/8beeeaaat/touchdesigner-mcp/pull/216)).
+- Each entry carries a `level`, so errors and warnings stay distinguishable through the payload and the rendered table ([#216](https://github.com/8beeeaaat/touchdesigner-mcp/pull/216)).
+- A truncated structured payload now says so. `limit` adds `truncated` and a per-collection `truncation` record naming which list ran out and by how much, so a capped response cannot be mistaken for a complete one ([#224](https://github.com/8beeeaaat/touchdesigner-mcp/pull/224)).
+
+### Changed
+
+- Released version `2.1.0` across package metadata (`package.json`), MCP bundle manifest (`mcpb/manifest.json`), and server registry metadata (`server.json`), including the updated MCPB download URL and checksum so npm and MCPB installations resolve the same release. **The MCP API version moves to `1.6.0`** (`src/api/index.yml`, `td/modules/utils/version.py`, `pyproject.toml`, and `mcpCompatibility.expectedApiVersion` in `package.json`) because the server/API contract changed — the node error report gained fields and its `message` format changed — so users must re-import the `.tox`.
+- The agent-facing contract for `get_td_node_errors` was rewritten. Its `description`, `returns` and `example` described errors only, and the example branched on `hasErrors`, so a model following it would have called a warnings-only node healthy ([#216](https://github.com/8beeeaaat/touchdesigner-mcp/pull/216)). It now also states that a Script OP callback exception reaches neither message stream, and names `scriptOp.addError(msg)` as the way to make one visible ([#223](https://github.com/8beeeaaat/touchdesigner-mcp/pull/223), [#219](https://github.com/8beeeaaat/touchdesigner-mcp/issues/219)).
+- `--stdio` is gone from every documented install path — the README, both installation guides, the architecture doc and the MCPB manifest. The flag was never parsed, so nothing behaves differently; but with unrecognized flags now warning, leaving it in place would have printed a spurious line on every start ([#211](https://github.com/8beeeaaat/touchdesigner-mcp/pull/211)).
+- CI now gates the mock-backed integration suites and the TouchDesigner-side Python tests, on both 3.13 and the 3.9 floor `pyproject.toml` declares. `tests/integration/` previously never ran on a pull request ([#216](https://github.com/8beeeaaat/touchdesigner-mcp/pull/216)).
+
+### Fixed
+
+- A single failure spanning several lines — a Python traceback from a parameter expression, for example — was reported as several separate failures, most of them attributed to the wrong operator. Messages are now grouped by their owning operator, which is resolved and verified rather than inferred from the text ([#216](https://github.com/8beeeaaat/touchdesigner-mcp/pull/216)).
+- Every "here is what went wrong" message from the TouchDesigner side was unreachable. Nine call sites passed a result object to `raise`, which Python rejects before reading it, so asking about a node that is not there answered `Handler for 'get_nodes' failed: exceptions must derive from BaseException` instead of naming the path ([#216](https://github.com/8beeeaaat/touchdesigner-mcp/pull/216)).
+- A single non-ASCII character in the OpenAPI schema took down every route, because the schema was read with the platform default encoding and the failure was swallowed into an empty route table. It is now read as UTF-8 and fails loudly ([#216](https://github.com/8beeeaaat/touchdesigner-mcp/pull/216)).
+- `limit` was silently ignored for `responseFormat: "json"` and `"yaml"` across every formatter, and the class list ignored it in markdown too ([#224](https://github.com/8beeeaaat/touchdesigner-mcp/pull/224), [#220](https://github.com/8beeeaaat/touchdesigner-mcp/issues/220)).
+- Message blobs are split on CR, LF and CRLF only. Splitting on `\n` alone left a carriage return on every interior line of a Windows blob; `str.splitlines()`, the first fix, split on characters that are message payload and could turn one failure into two attributed entries ([#222](https://github.com/8beeeaaat/touchdesigner-mcp/pull/222), [#225](https://github.com/8beeeaaat/touchdesigner-mcp/pull/225), [#221](https://github.com/8beeeaaat/touchdesigner-mcp/issues/221)).
+- The generated client sent every request to a literal `${process.env.TD_WEB_SERVER_HOST}`, so every tool answered `TypeError: Invalid URL`. The base URL is now applied per request ([#217](https://github.com/8beeeaaat/touchdesigner-mcp/pull/217)).
+- Two test-suite defects that produced intermittent failures for contributors and never for CI: the live suite shared one hard-coded sandbox name, so a run inherited the previous run's nodes while deleting the wrong one on teardown ([#216](https://github.com/8beeeaaat/touchdesigner-mcp/pull/216)); and a unit test moved a shared markdown template out of the working tree while the integration suite was rendering it in a parallel process ([#218](https://github.com/8beeeaaat/touchdesigner-mcp/pull/218)).
+- Every `--flag=value` argument was read with `split("=")[1]`, which keeps only the text up to a *second* `=` and drops the rest. `--host=http://h/?token=abc` silently became `http://h/?token`, and a port validated after that truncation — so `--port=9981=junk` passed as a clean `9981`. Arguments are now read whole, and a port has to be decimal digits end to end ([#211](https://github.com/8beeeaaat/touchdesigner-mcp/pull/211)).
+- `describe_td_tools` never emitted a tool's `example`, in any detail level or response format — the only code reading the field handed it over as text that neither output path renders, so thirteen examples were written and maintained for nothing. Examples now appear at `detailLevel: "detailed"`, which costs a measured 3613 bytes (~900 tokens) on that level alone ([#226](https://github.com/8beeeaaat/touchdesigner-mcp/issues/226)).
+- Five places in the OpenAPI schema hung keywords off a `$ref`, which OpenAPI 3.0 discards — three of them a `nullable: true`, dropped before any reader saw it. All five now wrap the reference in `allOf`, so the keyword survives parsing; the generated client is byte-identical, and the generated types and Zod schemas read these fields as nullable. A spec-strict 3.0 validator still will not, because `nullable` applies only to a `type` declared beside it and 3.0 has no way to say "this `$ref`, or null" — that needs `openapi: 3.1.0` and `type: [object, "null"]`, which is a toolchain migration rather than a schema edit ([#228](https://github.com/8beeeaaat/touchdesigner-mcp/issues/228)).
+
+### Security
+
+- `npm audit` goes from 8 findings to 0. Both runtime findings are resolved by the updates — `hono` 4.13.8 (the fix for the incomplete patch of CVE-2026-39408) and `qs` 6.16.0. The remaining development-only findings sat underneath dependencies already at their latest release, so they are pinned through `overrides`: `js-yaml` `^4.3.2` and `undici` `^7.29.0` ([#227](https://github.com/8beeeaaat/touchdesigner-mcp/pull/227)).
+
+### Technical
+
+- **Dependency Updates**: every direct dependency moved to its latest release, including three majors. The generated client was regenerated on the new orval and the full pipeline re-run, because a dependency bump had already taken the server down once this cycle ([#215](https://github.com/8beeeaaat/touchdesigner-mcp/pull/215), [#217](https://github.com/8beeeaaat/touchdesigner-mcp/pull/217)).
+  - `typescript` 6.0.3 → 7.0.2
+  - `vitest` 4.1.9 → 5.0.1
+  - `@vitest/coverage-v8` 4.1.9 → 5.0.1
+  - `@biomejs/biome` 2.5.1 → 2.5.14
+  - `@redocly/cli` 2.35.1 → 2.53.3
+  - `orval` 8.22.0 → 8.34.0
+  - `axios` 1.18.1 → 1.20.0
+  - `prettier` 3.8.5 → 3.9.8
+  - `zod` 4.4.3 → 4.6.5
+  - `yaml` 2.9.0 → 2.9.1
+  - `@types/node` 26.0.1 → 26.6.2
+  - `@types/semver` 7.7.1 → 7.8.0
+- Established by measurement, and recorded in the service docstring, that a Script OP callback exception reaches **no** operator-level stream — not `errors()`, `warnings()`, `scriptErrors()`, nor an `errorDAT` scoped over it. It goes to stderr alone. An earlier note calling `scriptErrors()` a likely home for it was wrong and is replaced. The remedy the tool contract recommends — catching in the callback and calling `scriptOp.addError(msg)` — was verified live and lands on `errors()` in the format the parser expects ([#219](https://github.com/8beeeaaat/touchdesigner-mcp/issues/219), still open for automatic capture).
+- A TouchDesigner-side Python test suite was added (64 cases against a stubbed `td` module), because the TypeScript tests hand-write the parser's output as their input and cannot catch a parser defect by construction. The live TouchDesigner suite also gained its first test for the release's headline feature — warnings observed from a real TouchDesigner rather than a fixture ([#216](https://github.com/8beeeaaat/touchdesigner-mcp/pull/216), [#229](https://github.com/8beeeaaat/touchdesigner-mcp/pull/229)).
+
+### Contributors
+
+- [@katsugtgz](https://github.com/katsugtgz) — bumped orval to 8.22.0 ([#215](https://github.com/8beeeaaat/touchdesigner-mcp/pull/215))
+
+## [2.0.0] - 2026-07-30
+
+### Upgrade Notes
+
+**For MCP client users** (Claude Desktop, other MCP hosts — npx or MCPB installs):
+
+- **No configuration changes needed.** The server now speaks MCP protocol revision [2026-07-28](https://modelcontextprotocol.io/specification/2026-07-28/changelog) and transparently falls back to the 2025-era protocol for existing clients, in both stdio and HTTP modes. Clients that already understand 2026-07-28 negotiate it automatically via `server/discover`.
+
+  Client compatibility verified against this release (live, via the Docker container route):
+
+  | Client | Version tested | Protocol served | Evidence |
+  |---|---|---|---|
+  | MCP SDK v2 (`@modelcontextprotocol/client`) | 2.0.0 | 2026-07-28 (auto and pinned modes) and 2025-06-18 legacy | E2E suite; live SDK probes over stdio and Streamable HTTP |
+  | Claude Code | 2.1.220 | 2025-06-18 via the transparent legacy fallback (client does not implement `server/discover` yet) | All 14 tools listed and called live; a raw `initialize` over the identical stdio route negotiated `2025-06-18` |
+  | Codex CLI | 0.146.0 | 2026-07-28 support gated behind `[features] mcp_2026_07_28 = true` (default `false` → 2025 era) | All 14 tools discovered and called live with the flag enabled; the per-request wire revision itself was not directly observed |
+  | Claude Desktop | — | 2025-era fallback expected | Config registration only; not directly measured |
+- **The TouchDesigner side is untouched.** No `.tox` re-import is required; all 14 tools and 3 prompts behave identically. In HTTP mode, the TouchDesigner version-compatibility check result is now shared across requests for its TTL, so the per-request stateless serving does not re-run the handshake on every call.
+- **The version-compatibility notice got more precise.** The check now compares your deployed component against the API version this release ships with (`1.5.0`) instead of the npm package version, so the `2.0.0` package number does not affect deployed components. A component whose API version differs in minor/patch now receives an "Update Recommended" notice (previously patch differences were silent), and a component from a *newer* API generation than the server supports gets a clear "update the MCP server" error instead of a generic mismatch message.
+- **Node.js 20+ is now required** to run the server (SDK v2 requirement; declared in `engines` and the MCPB manifest). Check `node --version` where the MCP host spawns the server.
+- **HTTP mode is now stateless.** Protocol revision 2026-07-28 removes protocol-level sessions ([SEP-2567](https://github.com/modelcontextprotocol/modelcontextprotocol/pull/2567)): the `Mcp-Session-Id` header is no longer issued or accepted, `GET`/`DELETE` on `/mcp` answer `405` (SDK clients tolerate both), and the `/health` response no longer reports a `sessions` count — update any monitoring that read it. Deployments can now sit behind ordinary round-robin load balancers.
+- **Server logs moved to stderr.** The MCP logging capability is deprecated by the specification ([SEP-2577](https://github.com/modelcontextprotocol/modelcontextprotocol/pull/2577)), so log messages no longer arrive over the MCP connection's logging channel — read them from the host's stderr capture (e.g. Claude Desktop's MCP log files) instead.
+
+**For developers** (contributors to this repository):
+
+- The SDK dependency changed from `@modelcontextprotocol/sdk` 1.x to the v2 packages (`@modelcontextprotocol/server`, `@modelcontextprotocol/node`, `@modelcontextprotocol/express`, `@modelcontextprotocol/core`). Tools are registered with `registerTool` and prompts with `registerPrompt` (Zod schemas) — the v1 `server.tool()` and low-level schema-based `setRequestHandler` forms no longer exist.
+- The transport layer is much smaller: stdio serving goes through `serveStdio(factory)`, HTTP through `createMcpHandler(factory)` + `toNodeHandler` inside `ExpressHttpManager`. The session machinery (`TransportFactory`, `TransportRegistry`, `SessionManager`, ~1,000 lines) is gone; there is no per-session state to reason about.
+- `ILogger` is now SDK-independent (`LogParams` in `src/core/logger.ts`); `ConsoleLogger` (stderr) is the only implementation and renders structured data via `util.inspect`.
+- New `npm run test:e2e` suite (also run in CI) drives the built `dist/cli.js` with the real MCP SDK v2 client over both transports and both protocol eras; the `integration-test-guard` pre-push hook accepts `tests/e2e/` changes as coverage evidence alongside `tests/integration/`.
+
+### Changed
+
+- Updated the MCP protocol implementation to specification revision 2026-07-28: migrated from `@modelcontextprotocol/sdk` 1.29.0 to the SDK v2 packages (`@modelcontextprotocol/server`, `@modelcontextprotocol/node`, `@modelcontextprotocol/express`, `@modelcontextprotocol/core` 2.0.0). stdio serving goes through `serveStdio` and HTTP serving through `createMcpHandler`, each serving 2026-07-28 and the 2025-era protocol from the same tool/prompt registrations. Responses now carry the revision's `resultType` field, list results the required `ttlMs`/`cacheScope` cache hints ([SEP-2549](https://github.com/modelcontextprotocol/modelcontextprotocol/pull/2549)), and the standard `Mcp-Method`/`Mcp-Name` request headers are validated on the modern HTTP path ([SEP-2243](https://github.com/modelcontextprotocol/modelcontextprotocol/pull/2243)) ([#206](https://github.com/8beeeaaat/touchdesigner-mcp/pull/206)).
+- Tools are registered through the v2 `registerTool` API and prompts through `registerPrompt` with Zod argument schemas (replacing the deprecated variadic `server.tool()` and hand-written low-level `prompts/list` / `prompts/get` handlers). Tool and prompt wire behavior is unchanged apart from the new protocol fields ([#206](https://github.com/8beeeaaat/touchdesigner-mcp/pull/206)).
+- HTTP mode shares a single `TouchDesignerClient` across the request-scoped server instances, so the TouchDesigner version-compatibility check result stays cached for its TTL instead of re-running on every stateless request ([#206](https://github.com/8beeeaaat/touchdesigner-mcp/pull/206)).
+- `ConsoleLogger` renders non-string log data with `util.inspect`, preserving structured details that the MCP logging channel used to carry ([#206](https://github.com/8beeeaaat/touchdesigner-mcp/pull/206)).
+- Released version `2.0.0` across package metadata (`package.json`), MCP bundle manifest (`mcpb/manifest.json`), and server registry metadata (`server.json`), including the updated MCPB download URL and checksum so npm and MCPB installations resolve the same release. The major bump reflects the breaking changes above (Node.js 20+ requirement, HTTP session removal, MCP logging capability removal). The MCP API version (`src/api/index.yml`, `td/modules/utils/version.py`, `pyproject.toml`, and `mcpCompatibility.expectedApiVersion` in `package.json`) stays at `1.5.0` since this release contains no server/API contract changes — no `.tox` re-import is required.
+
+### Fixed
+
+- The TouchDesigner version-compatibility check no longer compares the npm package version against the component's API version. It now compares the component against the API version the release ships with (`mcpCompatibility.expectedApiVersion`) bounded by `minApiVersion`, so bumping the npm package version alone can never invalidate deployed `.tox` components. Previously a package MAJOR bump would have hard-stopped every tool call against every existing component even though the actual API contract was unchanged. A component with a newer API generation than the server supports now gets a clear "update the MCP server" error, and `scripts/syncApiServerVersions.ts` keeps `expectedApiVersion` in sync with the API version axis ([#208](https://github.com/8beeeaaat/touchdesigner-mcp/pull/208)).
+
+### Removed
+
+- Removed the session management layer (`TransportFactory`, `TransportRegistry`, `SessionManager`, `SessionConfig`) — protocol revision 2026-07-28 makes Streamable HTTP stateless, serving every request with a fresh server instance ([#206](https://github.com/8beeeaaat/touchdesigner-mcp/pull/206)).
+- Removed the deprecated MCP `logging` capability and the `McpLogger`; logging now writes to stderr (SEP-2577 migration path) ([#206](https://github.com/8beeeaaat/touchdesigner-mcp/pull/206)).
+
+### Security
+
+- Patched all open Dependabot alerts: bumped `brace-expansion` and `body-parser` ([#200](https://github.com/8beeeaaat/touchdesigner-mcp/pull/200)), then resolved the remaining 9 alerts in transitive dependencies via targeted bumps and npm `overrides` ([#201](https://github.com/8beeeaaat/touchdesigner-mcp/pull/201)).
+- Bumped the transitive development dependency `postcss` (via `vitest` → `vite`) to 8.5.25, patching the source-map path-traversal advisory published after the fixes above (Dependabot alert 169, high severity, development scope only — the published package's runtime dependencies are unaffected).
+
+### Technical
+
+- Added an E2E test suite (`npm run test:e2e`, also run in CI) that spawns the built `dist/cli.js` and drives it with the real MCP SDK v2 client (`@modelcontextprotocol/client`) over both transports: 2026-07-28 negotiation via `server/discover` (auto and pinned modes), the 2025-era legacy fallback, `tools/list` / `tools/call` / `prompts/get`, and the stateless `/health` shape. Readiness uses health-endpoint polling rather than fixed sleeps; no TouchDesigner instance is required. The `integration-test-guard` pre-push hook accepts `tests/e2e/` changes as coverage evidence ([#206](https://github.com/8beeeaaat/touchdesigner-mcp/pull/206)).
+- Ported the maintainer release tooling to Codex and formalized the CHANGELOG's `Upgrade Notes` / `Contributors` sections in the release skills ([#198](https://github.com/8beeeaaat/touchdesigner-mcp/pull/198)); added and refined a pull-request template ([#203](https://github.com/8beeeaaat/touchdesigner-mcp/pull/203), [#204](https://github.com/8beeeaaat/touchdesigner-mcp/pull/204)).
+- **Dependency Updates**: replaced the MCP SDK and hardened transitive dependencies.
+  - `@modelcontextprotocol/sdk` 1.29.0 → `@modelcontextprotocol/server` / `node` / `express` / `core` ^2.0.0 (runtime), `@modelcontextprotocol/client` ^2.0.0 (dev, E2E tests)
+  - Dependabot fixes for `brace-expansion`, `body-parser`, and 9 transitive alerts via `overrides` ([#200](https://github.com/8beeeaaat/touchdesigner-mcp/pull/200), [#201](https://github.com/8beeeaaat/touchdesigner-mcp/pull/201))
+
+### Contributors
+
+- [@8beeeaaat](https://github.com/8beeeaaat) — MCP protocol revision 2026-07-28 migration, stateless transports, and E2E suite ([#206](https://github.com/8beeeaaat/touchdesigner-mcp/pull/206)); decoupled TD compatibility check ([#208](https://github.com/8beeeaaat/touchdesigner-mcp/pull/208)); release tooling port ([#198](https://github.com/8beeeaaat/touchdesigner-mcp/pull/198)); dependency security patches ([#200](https://github.com/8beeeaaat/touchdesigner-mcp/pull/200), [#201](https://github.com/8beeeaaat/touchdesigner-mcp/pull/201)); PR template ([#203](https://github.com/8beeeaaat/touchdesigner-mcp/pull/203), [#204](https://github.com/8beeeaaat/touchdesigner-mcp/pull/204))
+
+## [1.5.0] - 2026-07-11
+
+### Upgrade Notes
+
+What existing users can expect when the MCP server updates before the TouchDesigner component does:
+
+- **The server side updates itself; nothing breaks.** Configurations using `npx -y touchdesigner-mcp-server@latest` pick up 1.5.0 on the next MCP client restart. The server performs a version handshake with the TouchDesigner component and keeps operating against an older `mcp_webserver_base.tox` (API 1.3.0–1.4.x): all existing tools continue to work, and an "Update Recommended" notice with re-import instructions is appended to every tool response until the component is updated.
+- **Available immediately, without re-importing the `.tox`:** the new `get_top_image` tool (its capture script is written to run on older deployed components) and the `execute_python_script` stdout/stderr display fix ([#189](https://github.com/8beeeaaat/touchdesigner-mcp/pull/189) — the bug was on the Node.js side; TouchDesigner components have returned captured output all along).
+- **Requires re-importing `td/mcp_webserver_base.tox`:** full Python tracebacks in error responses ([#190](https://github.com/8beeeaaat/touchdesigner-mcp/pull/190)), TouchDesigner globals in the script namespace ([#191](https://github.com/8beeeaaat/touchdesigner-mcp/pull/191)), and node auto-alignment ([#187](https://github.com/8beeeaaat/touchdesigner-mcp/pull/187)). Re-importing also clears the per-response update notice.
+- Components older than v1.3.0 (which predate version reporting) are rejected at connection time, as in previous releases — update both the server and the component.
+
+### Added
+
+- Added a new `get_top_image` MCP tool that captures the current output of any TOP node as a JPEG and returns it as an MCP image content block, so AI agents can actually see what a TOP is rendering instead of reasoning blind about visual output. An optional `maxSize` parameter downscales the longer side while preserving aspect ratio; when a downscale is needed, a temporary `resolutionTOP` is created next to the node and always destroyed afterward, leaving the project unmodified. The capture is routed through the same Python execution channel as `execute_python_script`, so no new HTTP endpoint is required ([#186](https://github.com/8beeeaaat/touchdesigner-mcp/issues/186), [#195](https://github.com/8beeeaaat/touchdesigner-mcp/pull/195)).
+- Newly created nodes are now automatically placed on a non-overlapping grid instead of stacking at TouchDesigner's default position, so networks built through repeated `create_td_node` calls stay readable. Existing nodes are never moved, an explicit `nodeX`/`nodeY` supplied by the caller is respected over auto-alignment, and a placement failure only logs a warning without failing node creation ([#187](https://github.com/8beeeaaat/touchdesigner-mcp/pull/187)).
+
+### Fixed
+
+- `execute_python_script` responses now surface captured `print` output: the TouchDesigner side returns captured output under the `stdout`/`stderr` keys, but the response formatter read a nonexistent `output` key, so print output was silently dropped in summary/minimal responses. The keys are now read correctly, a `Stderr` section is rendered when scripts write to standard error, and the exec endpoint's OpenAPI schema documents both fields ([#183](https://github.com/8beeeaaat/touchdesigner-mcp/issues/183), [#189](https://github.com/8beeeaaat/touchdesigner-mcp/pull/189)).
+- `execute_python_script` error responses now include the full Python traceback instead of only the exception message, so failures inside TouchDesigner can be located without re-running the script with manual instrumentation ([#184](https://github.com/8beeeaaat/touchdesigner-mcp/issues/184), [#190](https://github.com/8beeeaaat/touchdesigner-mcp/pull/190)).
+- `execute_python_script` now exposes TouchDesigner's global namespace (`tdu`, `absTime`, `ui`, OP type names such as `noiseTOP`, `ParMode`, ...) by merging the `__main__` module globals into the script namespace, so code copy-pasted from the Textport or a DAT runs unchanged instead of raising `NameError` ([#185](https://github.com/8beeeaaat/touchdesigner-mcp/issues/185), [#191](https://github.com/8beeeaaat/touchdesigner-mcp/pull/191)).
+
+### Changed
+
+- Released version `1.5.0` across package metadata (`package.json`), MCP bundle manifest (`mcpb/manifest.json`), and server registry metadata (`server.json`), including the updated MCPB download URL and checksum so npm and MCPB installations resolve the same release. The MCP API version (`src/api/index.yml`, `td/modules/utils/version.py`, `pyproject.toml`) is bumped from `1.4.3` to `1.5.0` because this release changes the server/API contract: the exec endpoint response gains `stdout`/`stderr` fields, TD-side script execution behavior changed (traceback in errors, TouchDesigner globals in the namespace, node auto-alignment), and the new `get_top_image` tool was added. Re-import `td/mcp_webserver_base.tox` (or update the `td/modules` files) so the TouchDesigner side runs the new contract. No dependency updates are included.
+
+### Technical
+
+- Expanded integration coverage for the release surface: live-TD reconciliation tests for Python script execution (stdout/stderr capture, traceback propagation, TouchDesigner globals), node auto-alignment (zero-overlap readback, explicit-coordinate override), and `get_top_image` (JPEG dimensions at native and `maxSize`-constrained resolution, temp-TOP cleanup, non-TOP family error), plus a mocked MCP-response test asserting the `execute_python_script` tool renders captured stdout/stderr ([#193](https://github.com/8beeeaaat/touchdesigner-mcp/pull/193), [#196](https://github.com/8beeeaaat/touchdesigner-mcp/pull/196)).
+- Added release tooling for maintainers: an `integration-test-guard` pre-push hook + skill that blocks pushes touching the API/MCP surface without integration-test changes, and a release-manager agent with `prepare-release` / `release-test-audit` skills encoding the two-axis version policy and the release flow ([#188](https://github.com/8beeeaaat/touchdesigner-mcp/pull/188), [#192](https://github.com/8beeeaaat/touchdesigner-mcp/pull/192)).
+
+### Contributors
+
+- [@jmworks](https://github.com/jmworks) — `get_top_image` tool ([#195](https://github.com/8beeeaaat/touchdesigner-mcp/pull/195)); `execute_python_script` fixes: stdout/stderr display ([#189](https://github.com/8beeeaaat/touchdesigner-mcp/pull/189)), traceback in error responses ([#190](https://github.com/8beeeaaat/touchdesigner-mcp/pull/190)), TouchDesigner globals in the script namespace ([#191](https://github.com/8beeeaaat/touchdesigner-mcp/pull/191))
+- [@8beeeaaat](https://github.com/8beeeaaat) — node auto-alignment ([#187](https://github.com/8beeeaaat/touchdesigner-mcp/pull/187)); integration tests for Python script execution ([#193](https://github.com/8beeeaaat/touchdesigner-mcp/pull/193)) and live-TD `get_top_image` coverage ([#196](https://github.com/8beeeaaat/touchdesigner-mcp/pull/196)); integration-test-guard hook and release tooling ([#188](https://github.com/8beeeaaat/touchdesigner-mcp/pull/188), [#192](https://github.com/8beeeaaat/touchdesigner-mcp/pull/192))
+
+## [1.4.12] - 2026-07-02
+
+### Fixed
+
+- Fixed the TouchDesigner WebServer component failing to initialize with `ModuleNotFoundError: No module named 'mcp.controllers'` (and the same failure for `utils.error_handling`) when TouchDesigner's Python already contains same-named `mcp` / `utils` packages (e.g. the Anthropic MCP SDK, PyPI name `mcp`). Corrected `import_modules` so the project `modules/` paths take priority in `sys.path` and any cached `mcp*` entries are evicted from `sys.modules`, added the missing `__init__.py` files so `modules/mcp/` and `modules/utils/` are regular packages instead of shadowable namespace packages, and re-synced the `import_modules` DAT embedded in `mcp_webserver_base.tox` so the released `.tox` runs the fixed logic ([#173](https://github.com/8beeeaaat/touchdesigner-mcp/issues/173), [#181](https://github.com/8beeeaaat/touchdesigner-mcp/pull/181)).
+
+### Changed
+
+- Released version `1.4.12` across package metadata (`package.json`), MCP bundle manifest (`mcpb/manifest.json`), and server registry metadata (`server.json`), including the updated MCPB download URL and checksum so npm and MCPB installations resolve the same release. The MCP API version (`src/api/index.yml`, `td/modules/utils/version.py`, `pyproject.toml`) stays at `1.4.3` since this release contains no server/API contract changes. No dependency updates are included.
+
+## [1.4.11] - 2026-06-27
+
+### Changed
+
+- Released version `1.4.11` across package metadata (`package.json`), MCP bundle manifest (`mcpb/manifest.json`), and server registry metadata (`server.json`), including the updated MCPB checksum so npm and MCPB installations resolve the same release. The MCP API version (`src/api/index.yml`, `td/modules/utils/version.py`, `pyproject.toml`) stays at `1.4.3` since this release contains no server/API contract changes.
+
+### Security
+
+- Resolved all 18 `npm audit` advisories (15 moderate, 3 high) down to 0. Upgrading `@redocly/cli` to `2.35.1` cleared the `markdown-it` and `undici` transitive advisories, and `npm audit fix` lifted `form-data`, `linkify-it`, and `markdown-it` in the lockfile only (no direct dependency changes). No `overrides` were needed.
+
+### Technical
+
+- **Dependency Updates**: Updated runtime and development dependencies. No server/API contract changes; code generation output (`src/gen`, `td/modules`) is unchanged after the `orval` and `@redocly/cli` upgrades.
+  - `axios` 1.17.0 → 1.18.1
+  - `semver` 7.8.4 → 7.8.5
+  - `@biomejs/biome` 2.5.0 → 2.5.1
+  - `@redocly/cli` 2.32.2 → 2.35.1
+  - `@types/node` 25.9.3 → 26.0.1
+  - `@vitest/coverage-v8` 4.1.8 → 4.1.9
+  - `orval` 8.17.0 → 8.19.0
+  - `prettier` 3.8.4 → 3.8.5
+  - `vitest` 4.1.8 → 4.1.9
+
+## [1.4.10] - 2026-06-18
+
+### Fixed
+
+- Enabled TypeScript declaration emit (`declaration: true` in `tsconfig.json`) so the published package actually ships the `.d.ts` files it already advertises through `types: dist/index.d.ts` and the typed `exports` map. Previously `build:dist` emitted only JavaScript, so TypeScript consumers installing `touchdesigner-mcp-server` got `Could not find a declaration file` errors despite the package metadata promising declarations ([#176](https://github.com/8beeeaaat/touchdesigner-mcp/pull/176)).
+
+### Changed
+
+- Released version `1.4.10` across package metadata (`package.json`), MCP bundle manifest (`mcpb/manifest.json`), and server registry metadata (`server.json`), including the updated MCPB checksum so npm and MCPB installations resolve the same release. The MCP API version (`src/api/index.yml`, `td/modules/utils/version.py`, `pyproject.toml`) stays at `1.4.3` since this release contains no server/API contract changes.
+
+## [1.4.9] - 2026-06-13
+
+### Changed
+
+- Released version `1.4.9` across package metadata (`package.json`), MCP bundle manifest (`mcpb/manifest.json`), and server registry metadata (`server.json`), including the updated MCPB download URL and checksum so npm and MCPB installations resolve the same release. The MCP API version (`src/api/index.yml`, `td/modules/utils/version.py`) stays at `1.4.3` since this release contains no server/API contract changes.
+- Replaced the `@openapitools/openapi-generator-cli` (Java-based python-flask generator) with `@redocly/cli` for OpenAPI bundling. The python-flask generator was only used for its bundled `openapi.yaml` side effect; the rest of its output (Flask skeleton, models, CI artifacts) was dead code. The schema is now bundled directly via `redocly bundle` (`gen:webserver` renamed to `gen:openapi`), and `td/genHandlers.js` switched from the phantom `fs-extra` dependency to `node:fs/promises`.
+- Generated type names now follow the source schema (`CreateNode200Data`, `CreateNodeBody`) instead of generator-normalized names (`CreateNode200ResponseData`, `CreateNodeRequest`); consuming code updated accordingly. Python `operationId`s are snake_case in the source schema, so the TouchDesigner side is unchanged.
+- Centralized MCP tool definitions in a new `src/features/tools/toolDefinitions.ts` as the single source of truth (name, description, input schema, handler). `handlers/tdTools.ts` now registers them in a loop, and the `describe_td_tools` manifest derives its parameter metadata from each tool's Zod schema via introspection, keeping registration and documentation consistent.
+
+### Removed
+
+- Removed dead code surfaced by the codegen migration: the Flask skeleton and models under `td/modules/td_server/`, the unused `msw` dependency together with `public/mockServiceWorker.js` and its config field, the unreferenced `@mozilla/readability`, `@types/ws`, `@types/yargs`, and `@types/jsdom` devDependencies, and the stale `overrides` entry for `concurrently` (it targeted a transitive dependency of the now-removed `@openapitools/openapi-generator-cli`).
+- Dropped the Java runtime from the Docker image, since the `@redocly/cli` bundling step no longer requires it.
+- Removed the obsolete planning documents `plans/agent-interface-direction.md` and `plans/code-execution-design.md`.
+
+### Technical
+
+- Replaced `@openapitools/openapi-generator-cli` with `@redocly/cli` in the code generation toolchain (`gen:openapi`).
+- No dependency version bumps in this release: all direct dependencies were already at their latest published versions and `npm audit` reported 0 vulnerabilities.
+
+## [1.4.8] - 2026-06-11
+
+### Changed
+
+- Released version `1.4.8` across package metadata (`package.json`), MCP bundle manifest (`mcpb/manifest.json`), and server registry metadata (`server.json`), including the updated MCPB download URL and checksum so npm and MCPB installations resolve the same release. The MCP API version (`src/api/index.yml`, `td/modules/utils/version.py`) stays at `1.4.3` since this release contains no server/API changes.
+- Pinned all dependencies and devDependencies to exact versions (removed caret ranges) so local and CI installs always resolve identical dependency trees.
+
+### Fixed
+
+- Updated `public/mockServiceWorker.js` `PACKAGE_VERSION` to `2.14.6` to match the upgraded `msw` dependency, keeping the generated worker script in sync with the installed package.
+
+### Removed
+
+- Removed unused `archiver` devDependency — MCP Bundle packaging has been handled by `npx @anthropic-ai/mcpb pack` since the packaging flow was reworked, leaving `archiver` unreferenced.
+
+### Security
+
+- Added an `overrides` entry forcing `shell-quote` to the patched `1.8.4` release under `concurrently`, fixing a critical advisory (GHSA-w7jw-789q-3m8p) without downgrading `@openapitools/openapi-generator-cli`. The override can be removed once `@openapitools/openapi-generator-cli` ships with `concurrently@10` or newer.
+- Resolved all remaining `npm audit` findings (including a high-severity `fast-uri` path traversal advisory) by refreshing transitive dependencies via `npm audit fix`.
+
+### Technical
+
+- **Dependency Updates**: Updated runtime and development dependencies for compatibility with the latest TypeScript, testing, and code generation toolchain
+  - Updated `axios` from `1.15.0` to `1.17.0`
+  - Updated `semver` from `^7.7.4` to `7.8.4`
+  - Updated `yaml` from `^2.8.3` to `2.9.0`
+  - Updated `zod` from `4.3.6` to `4.4.3`
+  - Updated `@biomejs/biome` from `2.4.11` to `2.4.16`
+  - Updated `@openapitools/openapi-generator-cli` from `^2.31.1` to `2.35.0`
+  - Updated `@types/jsdom` from `^28.0.1` to `28.0.3`
+  - Updated `@types/node` from `^25.6.0` to `25.9.3`
+  - Updated `@vitest/coverage-v8` from `^4.1.4` to `4.1.8`
+  - Updated `msw` from `^2.13.2` to `2.14.6`
+  - Updated `orval` from `^8.7.0` to `8.16.0`
+  - Updated `prettier` from `^3.8.2` to `3.8.4`
+  - Updated `typescript` from `^6.0.2` to `6.0.3`
+  - Updated `vitest` from `^4.1.4` to `4.1.8`
+
 ## [1.4.7] - 2026-04-12
 
 ### Changed

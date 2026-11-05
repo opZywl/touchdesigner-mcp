@@ -19,7 +19,11 @@ TouchDesigner MCPは、AIモデルとTouchDesigner WebServer DAT 間のブリッ
 
 ## インストール方法
 
-**[インストールガイド](docs/installation.ja.md)** を参照してください。
+普段お使いの AI エージェントに、こう伝えてください。
+
+> https://github.com/8beeeaaat/touchdesigner-mcp を導入して
+
+以上！ 手順の全文は **[インストールガイド](docs/installation.ja.md)** にあります。冒頭に AI アプリごとの手順を対応づけた表があり、どの手順でも *TouchDesigner セットアップ* から始めます。自分で進めたい場合はそちらをご覧ください。
 
 アップデートする場合は **[最新リリース](https://github.com/8beeeaaat/touchdesigner-mcp/releases/latest#for-updates-from-previous-versions)** の手順を参照してください。
 
@@ -35,15 +39,17 @@ TouchDesigner MCPは、AIモデルとTouchDesigner WebServer DAT 間のブリッ
 | :-------------------------- | :--------------------------------------------- |
 | `create_td_node`            | 新しいノードを作成します。                     |
 | `delete_td_node`            | 既存のノードを削除します。                     |
+| `describe_td_tools`         | 利用可能なTouchDesignerツールのマニフェストを生成します。 |
 | `exec_node_method`          | ノードに対してPythonメソッドを呼び出します。   |
 | `execute_python_script`     | TD内で任意のPythonスクリプトを実行します。     |
-| `get_module_help`           | TouchDesignerモジュール/クラスのPython help()ドキュメントを取得します。 |
 | `get_td_class_details`      | TD Pythonクラス/モジュールの詳細情報を取得します。 |
 | `get_td_classes`            | TouchDesigner Pythonクラスのリストを取得します。 |
 | `get_td_info`           | TDサーバー環境に関する情報を取得します。       |
-| `get_td_node_errors`        | 指定されたノードとその子ノードのエラーをチェックします。 |
+| `get_td_module_help`        | TouchDesignerモジュール/クラスのPython help()ドキュメントを取得します。 |
+| `get_td_node_errors`        | ノードとその全子孫のエラー**および警告**をチェックします。ファイル欠落・参照先 op の不在・シェーダのコンパイル失敗は警告として報告されるため、エラーが無いことは健全を意味しません。 |
 | `get_td_node_parameters`    | 特定ノードのパラメータを取得します。           |
 | `get_td_nodes`              | 親パス内のノードを取得します（オプションでフィルタリング）。 |
+| `get_top_image`             | TOPノードの現在の出力を画像として取得します。  |
 | `update_td_node_parameters` | 特定ノードのパラメータを更新します。           |
 
 ### プロンプト (Prompts)
@@ -68,21 +74,15 @@ TouchDesigner MCPは、AIモデルとTouchDesigner WebServer DAT 間のブリッ
 
 ### バージョン互換性のトラブルシューティング
 
-柔軟な互換性チェックのために**セマンティックバージョニング**を使用しています
+MCP サーバーと TouchDesigner コンポーネントは**独立した2つのバージョン軸**で管理されています: npm パッケージバージョンと、MCP サーバー ↔ `.tox` コンポーネント間の契約である **API バージョン**です。各リリースは同梱する API バージョン（`expectedApiVersion`）とサポートする最小バージョン（`minApiVersion`、現在 1.3.0）を宣言し、接続されたコンポーネントの API バージョンはこの2つの値と比較されます。**npm パッケージバージョン自体は互換性判定に関与しない**ため、MCP サーバーの更新だけでサポート範囲内のコンポーネントが使えなくなることはありません。
 
-| MCP Server | API Server | 最小互換APIバージョン | 動作 | ステータス | 備考 |
-|------------|------------|----------------|----------|--------|-------|
-| 1.3.x | 1.3.0 | 1.3.0 | ✅ 正常動作 | 互換 | 推奨ベースライン構成 |
-| 1.3.x | 1.4.0 | 1.3.0 | ⚠️ 警告表示、実行継続 | 警告 | 旧MCP MINORと新API、新機能未対応の可能性 |
-| 1.4.0 | 1.3.x | 1.3.0 | ⚠️ 警告表示、実行継続 | 警告 | 新MCP MINORに追加機能がある可能性 |
-| 1.3.2 | 1.3.1 | 1.3.2 | ❌ 実行停止 | エラー | APIが最小互換バージョン未満 |
-| 2.0.0 | 1.x.x | N/A | ❌ 実行停止 | エラー | MAJORバージョン相違 = 破壊的変更 |
-
-**互換性ルール**:
-
-- ✅ **互換**: 同じMAJORバージョン、かつAPIバージョン ≥ 最小互換バージョン
-- ⚠️ **警告**: 同じMAJOR内でMINORまたはPATCHバージョンが異なる（警告表示、実行継続）
-- ❌ **エラー**: MAJORバージョンが異なる、またはAPIサーバー < 最小互換バージョン（即座に実行停止、更新が必要）
+| API Server（コンポーネント） | 条件 | 動作 | ステータス |
+|------------------------------|------|------|-----------|
+| = expected API バージョン | 同梱 `.tox` と一致 | ✅ 無音で正常動作 | 互換 |
+| 最小以上、expected 未満 | コンポーネントが古い | ⚠️ レスポンスに「Update Recommended」通知を付加、実行継続 | 警告 |
+| expected より新しい（同一 MAJOR） | コンポーネントが新しい | ⚠️ MCP サーバーの更新を推奨する警告、実行継続 | 警告 |
+| expected より上の MAJOR | 新しい API 世代 | ❌ 実行停止 — MCP サーバーを更新してください | エラー |
+| 最小未満（またはバージョン情報なし） | 古すぎる | ❌ 実行停止 — コンポーネントを更新してください | エラー |
 
 - **互換性エラーを解決するには：**
   1. リリースページから最新の [touchdesigner-mcp-td.zip](https://github.com/8beeeaaat/touchdesigner-mcp/releases/latest/download/touchdesigner-mcp-td.zip) をダウンロードします。
@@ -90,7 +90,7 @@ TouchDesigner MCPは、AIモデルとTouchDesigner WebServer DAT 間のブリッ
   3. TouchDesignerプロジェクトから古い `mcp_webserver_base` コンポーネントを削除し、新しいフォルダから `.tox` をインポートします。
   4. TouchDesignerとMCPサーバーを実行しているAIエージェント（例：Claude Desktop）を再起動します。
 
-- **開発者向け：** ローカルで開発している場合は、`package.json` を編集した後に `npm run version` を実行してください（または単に `npm version ...` を使用してください）。これにより、Python API（`pyproject.toml` + `td/modules/utils/version.py`）、MCPバンドルマニフェスト、およびレジストリメタデータが同期され、ランタイム互換性チェックが成功するようになります。
+- **開発者向け：** ローカルで開発している場合は、`package.json` を編集した後に `npm run version` を実行してください（または単に `npm version ...` を使用してください）。これにより、Python API（`pyproject.toml` + `td/modules/utils/version.py`）、`mcpCompatibility.expectedApiVersion`、MCPバンドルマニフェスト、およびレジストリメタデータが同期され、ランタイム互換性チェックが成功するようになります。
 
 互換性チェックの内部動作については [Version Compatibility Verification](docs/architecture.md#version-compatibility-verification) も参照してください。
 
